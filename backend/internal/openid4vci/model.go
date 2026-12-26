@@ -67,6 +67,8 @@ type credentialConfig struct {
 	VCT      string
 	SDClaims []string
 	Validity time.Duration
+	// ProjectID is the project the configuration belongs to, empty when it is in none.
+	ProjectID string
 }
 
 // nonceRecord is the stored c_nonce state, keyed by the nonce value.

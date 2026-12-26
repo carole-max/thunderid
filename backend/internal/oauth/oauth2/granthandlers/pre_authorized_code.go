@@ -5,6 +5,7 @@ package granthandlers
 
 import (
 	"context"
+	"time"
 
 	"github.com/thunder-id/thunderid/internal/oauth/oauth2/constants"
 	"github.com/thunder-id/thunderid/internal/oauth/oauth2/dpop"
@@ -18,6 +19,9 @@ import (
 // defaultTxCodeMaxAttempts is how many wrong transaction codes a pre-authorized code survives when the
 // deployment configures no limit.
 const defaultTxCodeMaxAttempts = 3
+
+// settleTimeout bounds the store writes that follow the taking of a code.
+const settleTimeout = 5 * time.Second
 
 // preAuthorizedCodeGrantHandler redeems OpenID4VCI pre-authorized codes (OpenID4VCI 1.0 section 6.1).
 // The issuer backend identified the holder before it created the credential offer, so the wallet gets an
@@ -69,6 +73,9 @@ func (h *preAuthorizedCodeGrantHandler) ValidateGrant(
 // compare more transaction codes than the attempts allow. A wrong transaction code puts the record back
 // with one more failed attempt until the attempts run out, which withdraws the code. A code presented by
 // another client than the one the offer names is withdrawn, since it has leaked.
+//
+// Once the record is taken, the store writes that settle the attempt do not depend on the request any more: a
+// wallet that hangs up neither loses a code it can still use nor leaves its offer behind.
 func (h *preAuthorizedCodeGrantHandler) HandleGrant(
 	ctx context.Context, tokenRequest *model.TokenRequest, oauthApp *providers.OAuthClient,
 ) (*model.TokenResponseDTO, *model.ErrorResponse) {
@@ -81,14 +88,16 @@ func (h *preAuthorizedCodeGrantHandler) HandleGrant(
 	if rec == nil {
 		return nil, invalidPreAuthorizedCodeError()
 	}
+	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
+	defer cancel()
 	if rec.ClientID != "" && rec.ClientID != oauthApp.ClientID {
-		h.removeOffer(ctx, rec)
+		h.removeOffer(settleCtx, rec)
 		return nil, invalidPreAuthorizedCodeError()
 	}
 	// Sending no transaction code when one is expected, or one when none is, is a malformed request (OpenID4VCI
 	// 1.0 section 6.3), not a wrong guess: the record goes back as it was.
 	if (rec.TxCodeHash == "") != (tokenRequest.TxCode == "") {
-		if saveErr := h.store.Save(ctx, code, rec); saveErr != nil {
+		if saveErr := h.store.Save(settleCtx, code, rec); saveErr != nil {
 			h.logger.Error(ctx, "Failed to keep a pre-authorized code", log.Error(saveErr))
 			return nil, tokenProcessingError()
 		}
@@ -101,16 +110,16 @@ func (h *preAuthorizedCodeGrantHandler) HandleGrant(
 	if !rec.MatchesTxCode(tokenRequest.TxCode) {
 		rec.FailedAttempts++
 		if rec.FailedAttempts < rec.AttemptsAllowed(h.maxAttempts) {
-			if saveErr := h.store.Save(ctx, code, rec); saveErr != nil {
+			if saveErr := h.store.Save(settleCtx, code, rec); saveErr != nil {
 				h.logger.Error(ctx, "Failed to record a wrong transaction code", log.Error(saveErr))
 				return nil, tokenProcessingError()
 			}
 		} else {
-			h.removeOffer(ctx, rec)
+			h.removeOffer(settleCtx, rec)
 		}
 		return nil, &model.ErrorResponse{Error: constants.ErrorInvalidGrant, ErrorDescription: "Invalid tx_code"}
 	}
-	h.removeOffer(ctx, rec)
+	h.removeOffer(settleCtx, rec)
 
 	binding, err := tokenservice.ResolveBinding(providers.GrantTypePreAuthorizedCode, tokenservice.SessionBinding{})
 	if err != nil {

@@ -245,6 +245,11 @@ func (s *openid4vciService) IssueCredential(
 	if err != nil {
 		return nil, err
 	}
+	if preAuthorized {
+		if err := s.checkSubjectProject(ctx, subject, cred.ProjectID); err != nil {
+			return nil, err
+		}
+	}
 
 	proofs := req.holderProofs()
 	if len(proofs) == 0 {
@@ -410,13 +415,20 @@ func credentialDisplay(name, description string, d *credential.CredentialDisplay
 
 // verifyWalletClient resolves the application registered behind the access token's client_id and
 // requires it to be a wallet application. Credential issuance is reserved for wallets, so a token
-// minted for an unrelated application cannot be replayed against the credential endpoint.
+// minted for an unrelated application cannot be replayed against the credential endpoint. A failure to read
+// the application is a server error, not a refusal.
 func (s *openid4vciService) verifyWalletClient(ctx context.Context, clientID string) error {
 	oauthClient, svcErr := s.actors.GetOAuthClientByClientID(ctx, clientID)
+	if svcErr != nil && svcErr.Type == tidcommon.ServerErrorType {
+		return fmt.Errorf("%w: failed to read the client", ErrIssuance)
+	}
 	if svcErr != nil || oauthClient == nil {
 		return fmt.Errorf("%w: unknown client", ErrInvalidToken)
 	}
 	inbound, svcErr := s.actors.GetInboundClientByID(ctx, oauthClient.ID)
+	if svcErr != nil && svcErr.Type == tidcommon.ServerErrorType {
+		return fmt.Errorf("%w: failed to read the application of the client", ErrIssuance)
+	}
 	if svcErr != nil || inbound == nil {
 		return fmt.Errorf("%w: unknown application for client", ErrInvalidToken)
 	}
@@ -487,10 +499,11 @@ func dtoToCredentialConfig(dto credential.CredentialConfigurationDTO) credential
 		validity = time.Duration(*dto.ValiditySeconds) * time.Second
 	}
 	return credentialConfig{
-		Format:   format,
-		VCT:      dto.VCT,
-		SDClaims: names,
-		Validity: validity,
+		Format:    format,
+		VCT:       dto.VCT,
+		SDClaims:  names,
+		Validity:  validity,
+		ProjectID: dto.ProjectID,
 	}
 }
 
@@ -771,7 +784,9 @@ func (s *openid4vciService) createPreAuthorizedOffer(
 			ErrInvalidRequest, prefs.notAllowed)
 	}
 	if req.ClientID != "" {
-		if err := s.verifyWalletClient(ctx, req.ClientID); err != nil {
+		if err := s.verifyWalletClient(ctx, req.ClientID); errors.Is(err, ErrIssuance) {
+			return nil, nil, err
+		} else if err != nil {
 			return nil, nil, fmt.Errorf("%w: client_id is not a wallet application", ErrInvalidRequest)
 		}
 	}
@@ -929,6 +944,22 @@ func (s *openid4vciService) checkOfferProject(ctx context.Context, ouID, project
 		return ErrUnsupportedCredential
 	}
 	return nil
+}
+
+// checkSubjectProject repeats checkOfferProject when a pre-authorized token asks for a credential: the
+// configuration or the user can have moved to another project since the offer was created.
+func (s *openid4vciService) checkSubjectProject(ctx context.Context, userID, projectID string) error {
+	if projectID == "" {
+		return nil
+	}
+	u, svcErr := s.userService.GetUser(security.WithRuntimeContext(ctx), userID, false)
+	if svcErr != nil && svcErr.Type == tidcommon.ServerErrorType {
+		return fmt.Errorf("%w: failed to read the user of the credential", ErrIssuance)
+	}
+	if svcErr != nil || u == nil {
+		return fmt.Errorf("%w: %s", ErrUserNotFound, userID)
+	}
+	return s.checkOfferProject(security.WithRuntimeContext(ctx), u.OUID, projectID)
 }
 
 // newTxCode validates a transaction code request and generates the code, returning the tx_code object

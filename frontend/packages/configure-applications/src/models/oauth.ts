@@ -19,7 +19,8 @@ export type OAuth2GrantType =
   | 'urn:openid:params:grant-type:ciba'
   | 'urn:ietf:params:oauth:grant-type:device_code'
   | 'urn:ietf:params:oauth:grant-type:token-exchange'
-  | 'urn:ietf:params:oauth:grant-type:jwt-bearer';
+  | 'urn:ietf:params:oauth:grant-type:jwt-bearer'
+  | 'urn:ietf:params:oauth:grant-type:pre-authorized_code';
 
 /**
  * OAuth2 Grant Type Constants

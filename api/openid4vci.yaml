@@ -351,7 +351,8 @@ components:
         validitySeconds: {type: integer, minimum: 1}
         txCode:
           type: string
-          enum: ['', required, none]
+          nullable: true
+          enum: ['', required, none, null]
           description: >-
             Whether a pre-authorized offer of this credential asks for a transaction code (PIN). required asks
             for one; none lets the offer go without, unless another credential of the offer requires one. Empty
@@ -360,6 +361,7 @@ components:
             afterwards.
         preAuthorizedEnabled:
           type: boolean
+          nullable: true
           description: >-
             Whether a pre-authorized offer (the pre-authorized code grant: the wallet gets the credential without
             a sign-in) may be created for this credential. The server returns an offer link; the calling
@@ -426,8 +428,10 @@ components:
       properties:
         length:
           type: integer
-          minimum: 4
-          maximum: 12
+          oneOf:
+            - enum: [0]
+            - minimum: 4
+              maximum: 12
           description: >-
             Number of characters. Absent or 0 uses openid4vci.pre_authorized_code.tx_code_length, else 6. That
             server value is also a floor: a shorter length is refused.
@@ -439,7 +443,7 @@ components:
             Where the user finds the code; the wallet shows it. Absent, the wallet shows no description.
         max_attempts:
           type: integer
-          minimum: 1
+          minimum: 0
           description: >-
             Wrong codes after which the pre-authorized code is withdrawn. Absent or 0 uses
             openid4vci.pre_authorized_code.tx_code_max_attempts (3 when none is configured), which is also the

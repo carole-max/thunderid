@@ -81,16 +81,23 @@ describe('VerifiableCredentialForm', () => {
     expect((await screen.findAllByRole('option')).map((o) => o.textContent)).toEqual(['PIN required', 'No PIN']);
   });
 
-  it('shows PIN required for a credential that stored none, and writes it explicitly', async () => {
+  it('keeps a credential that stored none on the server configuration when another field is saved', async () => {
     const onSubmit = vi.fn();
     render(<VerifiableCredentialForm {...props} onSubmit={onSubmit} />);
 
     await userEvent.click(screen.getByRole('tab', {name: 'Settings'}));
-    expect(screen.getByRole('combobox', {name: 'PIN'})).toHaveTextContent('PIN required');
+    expect(screen.getByRole('combobox', {name: 'PIN'})).toHaveTextContent('Set by the server configuration');
     expect(screen.getByText(/gives it to the user, by a channel other than the QR code/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', {name: 'Save'}));
 
-    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({txCode: 'required'}));
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({txCode: ''}));
+  });
+
+  it('starts a new credential with PIN required', async () => {
+    render(<VerifiableCredentialForm {...props} initial={undefined} />);
+
+    await userEvent.click(screen.getByRole('tab', {name: 'Settings'}));
+    expect(screen.getByRole('combobox', {name: 'PIN'})).toHaveTextContent('PIN required');
   });
 
   it('saves No PIN', async () => {

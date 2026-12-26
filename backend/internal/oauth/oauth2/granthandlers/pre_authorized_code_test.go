@@ -308,3 +308,83 @@ func (s *PreAuthorizedCodeGrantTestSuite) TestUnexpectedTxCodeIsRefused() {
 	_, errResp = s.handler.HandleGrant(ctx, s.request("code", ""), s.app)
 	s.Nil(errResp)
 }
+
+// hangUpStore cancels the request as soon as a code is taken, and refuses a write whose context is cancelled, as
+// a database does.
+type hangUpStore struct {
+	preauthcode.StoreInterface
+	hangUp context.CancelFunc
+}
+
+func (h *hangUpStore) Take(ctx context.Context, code string) (*preauthcode.Record, error) {
+	defer h.hangUp()
+	return h.StoreInterface.Take(ctx, code)
+}
+
+func (h *hangUpStore) Save(ctx context.Context, code string, rec *preauthcode.Record) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return h.StoreInterface.Save(ctx, code, rec)
+}
+
+// TestCodeSurvivesAWalletThatHangsUp checks that a request cancelled once the code is taken puts the code back,
+// with its attempts and its expiry, when the user can still try again.
+func (s *PreAuthorizedCodeGrantTestSuite) TestCodeSurvivesAWalletThatHangsUp() {
+	for _, tc := range []struct {
+		name, txCode, wantError string
+		failedAttempts          int
+	}{
+		{"MissingTxCode", "", constants.ErrorInvalidRequest, 0},
+		{"WrongTxCode", "0000", constants.ErrorInvalidGrant, 1},
+	} {
+		s.Run(tc.name, func() {
+			s.SetupTest()
+			expiresAt := time.Now().Add(time.Minute)
+			s.Require().NoError(s.store.Save(context.Background(), "code", &preauthcode.Record{
+				UserID: testGrantSubject, CredentialConfigurationIDs: []string{"pid"},
+				TxCodeHash: preauthcode.Digest("4935"), ExpiresAt: expiresAt}))
+			ctx, cancel := context.WithCancel(context.Background())
+			handler := newPreAuthorizedCodeGrantHandler(
+				&hangUpStore{StoreInterface: s.store, hangUp: cancel}, s.builder, 0)
+
+			_, errResp := handler.HandleGrant(ctx, s.request("code", tc.txCode), s.app)
+			s.Require().NotNil(errResp)
+			s.Equal(tc.wantError, errResp.Error)
+			s.Require().Error(ctx.Err())
+
+			rec, err := s.store.Take(context.Background(), "code")
+			s.Require().NoError(err)
+			s.Require().NotNil(rec, "the code can still be redeemed")
+			s.Equal(tc.failedAttempts, rec.FailedAttempts)
+			s.True(expiresAt.Equal(rec.ExpiresAt))
+		})
+	}
+}
+
+// TestParallelRedemptionsIssueOneToken checks that a second request with the right transaction code, sent while the
+// token of the first is being built, is refused.
+func (s *PreAuthorizedCodeGrantTestSuite) TestParallelRedemptionsIssueOneToken() {
+	ctx := context.Background()
+	s.save("4935", "")
+	building, finish := make(chan struct{}), make(chan struct{})
+	s.builder.EXPECT().BuildAccessToken(mock.Anything, mock.Anything).
+		RunAndReturn(func(context.Context, *tokenservice.AccessTokenBuildContext) (*model.TokenDTO, error) {
+			close(building)
+			<-finish
+			return &model.TokenDTO{Token: "at"}, nil
+		}).Once()
+
+	first := make(chan *model.ErrorResponse, 1)
+	go func() {
+		_, errResp := s.handler.HandleGrant(ctx, s.request("code", "4935"), s.app)
+		first <- errResp
+	}()
+	<-building
+	_, second := s.handler.HandleGrant(ctx, s.request("code", "4935"), s.app)
+	close(finish)
+
+	s.Nil(<-first)
+	s.Require().NotNil(second)
+	s.Equal(constants.ErrorInvalidGrant, second.Error)
+}

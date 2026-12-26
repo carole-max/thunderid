@@ -4,10 +4,10 @@
 /** Whether pre-authorized offers of a credential ask for a PIN; empty follows the server configuration. */
 export type TxCodeSetting = '' | 'required' | 'none';
 
-/** The PIN choices, in the order a form lists them. A form never offers the empty (server default) one. */
+/** The PIN choices, in the order a form lists them. A form shows the empty (server default) one, but does not offer it. */
 export const TX_CODE_SETTINGS: Exclude<TxCodeSetting, ''>[] = ['required', 'none'];
 
-/** What a credential configuration with no stored PIN setting shows, and what a new one starts with. */
+/** The PIN setting a new credential configuration starts with. */
 export const DEFAULT_TX_CODE: Exclude<TxCodeSetting, ''> = 'required';
 
 /** The English text of each PIN choice, used until a locale provides it. */

@@ -357,12 +357,13 @@ packages:
       filename: "{{.InterfaceName}}_mock_test.go"
 
   github.com/thunder-id/thunderid/internal/oauth/oauth2/preauthcode:
-    config:
-      all: true
-      dir: internal/oauth/oauth2/preauthcode
-      structname: '{{.InterfaceName}}Mock'
-      pkgname: preauthcode
-      filename: "{{.InterfaceName}}_mock_test.go"
+    interfaces:
+      StoreInterface:
+        config:
+          dir: internal/oauth/oauth2/preauthcode
+          structname: '{{.InterfaceName}}Mock'
+          pkgname: preauthcode
+          filename: "{{.InterfaceName}}_mock_test.go"
 
   github.com/thunder-id/thunderid/internal/openid4vci:
     config:

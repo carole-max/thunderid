@@ -212,7 +212,7 @@ func writeOID4VCIError(w http.ResponseWriter, e oid4vciError) {
 // HandleCreatePreAuthorizedOffer creates a pre-authorized credential offer for a user the caller identified.
 func (h *openID4VCIHandler) HandleCreatePreAuthorizedOffer(w http.ResponseWriter, r *http.Request) {
 	var req PreAuthorizedOfferRequest
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxPreAuthorizedOfferRequestBytes))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPreAuthorizedOfferRequestBytes))
 	if err != nil || json.Unmarshal(body, &req) != nil {
 		writeOID4VCIError(w, oid4vciError{Status: http.StatusBadRequest, Code: errCodeInvalidRequest,
 			Description: "The request body is not a valid JSON offer request"})

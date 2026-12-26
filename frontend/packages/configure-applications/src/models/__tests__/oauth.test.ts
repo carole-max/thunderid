@@ -107,6 +107,7 @@ describe('OAuth Models', () => {
         'implicit',
         'urn:openid:params:grant-type:ciba',
         'urn:ietf:params:oauth:grant-type:device_code',
+        OAuth2GrantTypes.PRE_AUTHORIZED_CODE,
       ];
 
       validGrantTypes.forEach((type) => {

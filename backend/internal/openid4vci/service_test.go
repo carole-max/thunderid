@@ -464,6 +464,24 @@ func walletApps(t *testing.T, ctx context.Context) *actorprovidermock.ActorProvi
 	return apps
 }
 
+// failingClientLookup returns an application resolver that fails to read the client.
+func failingClientLookup(t *testing.T, ctx context.Context) *actorprovidermock.ActorProviderMock {
+	t.Helper()
+	apps := actorprovidermock.NewActorProviderMock(t)
+	apps.EXPECT().GetOAuthClientByClientID(ctx, testWalletClientID).Return(nil, &tidcommon.InternalServerError)
+	return apps
+}
+
+// failingApplicationLookup returns an application resolver that fails to read the application of the client.
+func failingApplicationLookup(t *testing.T, ctx context.Context) *actorprovidermock.ActorProviderMock {
+	t.Helper()
+	apps := actorprovidermock.NewActorProviderMock(t)
+	apps.EXPECT().GetOAuthClientByClientID(ctx, testWalletClientID).
+		Return(&providers.OAuthClient{ID: "app-1", ClientID: testWalletClientID}, nil)
+	apps.EXPECT().GetInboundClientByID(ctx, "app-1").Return(nil, &tidcommon.InternalServerError)
+	return apps
+}
+
 // encodeJWT assembles a compact JWS from a header and payload, appending sig as
 // the (already base64url-encoded) signature segment. Useful for crafting proofs
 // whose header/payload exercise specific validation branches.
@@ -740,6 +758,22 @@ func (s *CredentialTestSuite) TestIssueCredentialNonWalletClient() {
 		s.ErrorIs(err, ErrInvalidToken)
 	})
 
+	s.Run("ClientLookupFails", func() {
+		token, tokenVal := stubAccessToken(s.T(), ctx, testWalletClientID, "eudi-pid")
+		svc := &openid4vciService{cfg: serviceConfig{BatchSize: 5}, tokenValidator: tokenVal,
+			actors: failingClientLookup(s.T(), ctx)}
+		_, err := svc.IssueCredential(ctx, token, nil)
+		s.ErrorIs(err, ErrIssuance, "a server failure is not an invalid token")
+	})
+
+	s.Run("ApplicationLookupFails", func() {
+		token, tokenVal := stubAccessToken(s.T(), ctx, testWalletClientID, "eudi-pid")
+		svc := &openid4vciService{cfg: serviceConfig{BatchSize: 5}, tokenValidator: tokenVal,
+			actors: failingApplicationLookup(s.T(), ctx)}
+		_, err := svc.IssueCredential(ctx, token, nil)
+		s.ErrorIs(err, ErrIssuance, "a server failure is not an invalid token")
+	})
+
 	s.Run("EmbeddedWalletTemplateAccepted", func() {
 		token, tokenVal := stubAccessToken(s.T(), ctx, testWalletClientID, "eudi-pid")
 		apps := actorprovidermock.NewActorProviderMock(s.T())
@@ -804,6 +838,43 @@ func (s *CredentialTestSuite) TestIssueCredentialPreAuthorizedTokenHoldsItsOffer
 
 	s.ErrorIs(issue("student"), ErrInvalidToken, "a scope of the token does not widen the offer")
 	s.ErrorIs(issue("eudi-pid"), ErrInvalidProof, "an offered credential is authorized: only the proof is missing")
+}
+
+// TestIssueCredentialPreAuthorizedTokenStaysInTheProjectOfTheUser checks that a pre-authorized token no longer
+// obtains a credential that is in another project than its user, as when one of them moved after the offer.
+func (s *CredentialTestSuite) TestIssueCredentialPreAuthorizedTokenStaysInTheProjectOfTheUser() {
+	ctx := context.Background()
+	const token = "access-token"
+	issue := func(ouProject string, user *providers.User, userErr *tidcommon.ServiceError) error {
+		tokenVal := tokenservicemock.NewTokenValidatorInterfaceMock(s.T())
+		tokenVal.EXPECT().ValidateAccessToken(ctx, token).Return(&tokenservice.AccessTokenClaims{
+			Sub: testSubject, ClientID: testWalletClientID,
+			Claims: map[string]interface{}{
+				"grant_type": string(providers.GrantTypePreAuthorizedCode),
+				"authorization_details": []interface{}{map[string]interface{}{
+					"type": "openid_credential", "credential_configuration_id": "eudi-pid"}},
+			},
+		}, nil)
+		creds := credentialmock.NewCredentialConfigurationServiceInterfaceMock(s.T())
+		creds.EXPECT().GetCredentialConfigurationByHandle(inRuntimeContext, "eudi-pid").
+			Return(&credential.CredentialConfigurationDTO{Handle: "eudi-pid", VCT: "v", ProjectID: "gov"}, nil)
+		users := usermock.NewUserServiceInterfaceMock(s.T())
+		users.EXPECT().GetUser(inRuntimeContext, testSubject, false).Return(user, userErr)
+		ous := newOuProjectReaderMock(s.T())
+		ous.EXPECT().GetOrganizationUnitProjectID(inRuntimeContext, "ou-1").Return(ouProject, nil).Maybe()
+		ous.EXPECT().GetSystemOUID(inRuntimeContext).Return("ou-system", nil).Maybe()
+		svc := &openid4vciService{cfg: serviceConfig{BatchSize: 5}, tokenValidator: tokenVal, creds: creds,
+			actors: walletApps(s.T(), ctx), userService: users, ous: ous}
+		body, _ := json.Marshal(CredentialRequest{CredentialConfigurationID: "eudi-pid"})
+		_, err := svc.IssueCredential(ctx, token, body)
+		return err
+	}
+
+	holder := &providers.User{ID: testSubject, OUID: "ou-1"}
+	s.ErrorIs(issue("gov", holder, nil), ErrInvalidProof, "in the same project, only the proof is missing")
+	s.ErrorIs(issue("energy", holder, nil), ErrUnsupportedCredential)
+	s.ErrorIs(issue("gov", nil, &tidcommon.ServiceError{Code: "x"}), ErrUserNotFound)
+	s.ErrorIs(issue("gov", nil, &tidcommon.InternalServerError), ErrIssuance)
 }
 
 func (s *CredentialTestSuite) TestIssueCredentialVerifyProofsError() {
@@ -1484,6 +1555,21 @@ func (s *PreAuthorizedOfferTestSuite) TestClientMustBeAWallet() {
 	_, err := s.svc.CreatePreAuthorizedOffer(ctx, PreAuthorizedOfferRequest{
 		CredentialConfigurationIDs: []string{"pid"}, UserID: "user-1", ClientID: "portal"})
 	s.ErrorIs(err, ErrInvalidRequest)
+}
+
+func (s *PreAuthorizedOfferTestSuite) TestClientLookupFailuresAreServerErrors() {
+	ctx := context.Background()
+	s.knownCredential()
+	s.knownUser("user-1", true)
+	for _, apps := range []*actorprovidermock.ActorProviderMock{
+		failingClientLookup(s.T(), ctx), failingApplicationLookup(s.T(), ctx),
+	} {
+		s.svc.actors = apps
+		_, err := s.svc.CreatePreAuthorizedOffer(ctx, PreAuthorizedOfferRequest{
+			CredentialConfigurationIDs: []string{"pid"}, UserID: "user-1", ClientID: testWalletClientID})
+		s.ErrorIs(err, ErrIssuance)
+		s.NotErrorIs(err, ErrInvalidRequest)
+	}
 }
 
 func (s *PreAuthorizedOfferTestSuite) TestNotServedWithoutTheGrant() {

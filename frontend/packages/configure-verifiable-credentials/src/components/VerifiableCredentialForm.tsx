@@ -52,14 +52,9 @@ import {
   type VerifiableCredential,
 } from '../models/vc';
 
-/** The value, or the fallback when it is missing or empty. */
-function orDefault<T extends string>(value: T | undefined, fallback: T): T {
-  return value !== undefined && value !== '' ? value : fallback;
-}
-
-/** The PIN setting a credential configuration shows: a stored empty value (it follows the server configuration) shows the default of a new one, so that saving writes an explicit value. */
+/** The PIN setting the form starts with. An existing credential without one follows the server configuration, and stays so until the PIN is changed. */
 function txCodeOf(initial: VerifiableCredential | undefined): TxCodeSetting {
-  return orDefault<TxCodeSetting>(initial?.txCode, DEFAULT_TX_CODE);
+  return initial ? (initial.txCode ?? '') : DEFAULT_TX_CODE;
 }
 
 export interface VerifiableCredentialFormProps {
@@ -520,6 +515,12 @@ export default function VerifiableCredentialForm({
                   id="vc-tx-code"
                   inputProps={{'aria-label': t('form.offer.txCode.label', 'PIN')}}
                   value={txCode}
+                  displayEmpty
+                  renderValue={(setting: TxCodeSetting): string =>
+                    setting === ''
+                      ? t('form.offer.txCode.inherited', 'Set by the server configuration')
+                      : t(`form.offer.txCode.options.${setting}`, TX_CODE_OPTION_LABELS[setting])
+                  }
                   disabled={readOnly}
                   onChange={(e): void => handleTxCodeChange(e.target.value as TxCodeSetting)}
                 >
