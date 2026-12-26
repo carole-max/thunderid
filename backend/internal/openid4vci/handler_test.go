@@ -345,10 +345,10 @@ func (s *OpenID4VCIHandlerTestSuite) TestHandleCreatePreAuthorizedOffer() {
 	})
 
 	s.Run("OversizedBody", func() {
-		// Valid JSON up to the limit, then more: the whole body is refused, not cut to its valid start.
+		// Valid JSON, one byte over the limit: only the size of the body can refuse it.
 		request := `{"credential_configuration_ids":["pid"],"user_id":"u1"}`
-		padding := strings.Repeat(" ", maxPreAuthorizedOfferRequestBytes-len(request))
-		rr := post(NewOpenID4VCIServiceInterfaceMock(s.T()), request+padding+"}")
+		padding := strings.Repeat(" ", maxPreAuthorizedOfferRequestBytes+1-len(request))
+		rr := post(NewOpenID4VCIServiceInterfaceMock(s.T()), request+padding)
 		s.Equal(http.StatusBadRequest, rr.Code)
 	})
 
